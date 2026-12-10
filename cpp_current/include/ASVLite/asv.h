@@ -247,7 +247,7 @@ namespace ASVLite {
             Geometry::Coordinates3D get_attitude() const {
                 Geometry::Coordinates3D attitude = dynamics.attitude;
                 attitude.keys.z = Geometry::switch_angle_frame(attitude.keys.z); // Convert yaw from w.r.t East to w.r.t North.
-                return dynamics.attitude;
+                return attitude;
             }
 
 
