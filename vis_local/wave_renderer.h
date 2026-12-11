@@ -145,10 +145,9 @@ static GLuint linkProgram(const char* vert, const char* frag) {
 
 class WaveRenderer {
 public:
-    // Camera-aligned grid: wide perpendicular to view, shallow along depth axis.
-    // 500 m right/left fills the horizontal FOV at the horizon; 200 m fwd/back is enough depth.
+    // Camera-aligned grid: wide perpendicular to view; depth scales with camera distance.
     static constexpr float kExtentRight = 500.0f;
-    static constexpr float kExtentFwd   = 200.0f;
+    static constexpr float kExtentFwdMin = 200.0f;
 
     // Public knobs — change any of these between frames; mesh rebuilds automatically.
     int   meshN     = 128;    // grid vertices per side (32–256)
@@ -223,8 +222,11 @@ public:
         if (N != meshN_) rebuildMesh(N);
 
         int   N1    = N + 1;
+        // Extend grid depth to reach camera — prevents mesh vanishing at low elevation / far zoom
+        float camHorizDist = glm::length(glm::vec2(camEye.x - camTarget.x, camEye.y - camTarget.y));
+        float extFwd = std::max(kExtentFwdMin, camHorizDist * 1.15f);
         float stepR = 2.0f * kExtentRight / N;
-        float stepF = 2.0f * kExtentFwd   / N;
+        float stepF = 2.0f * extFwd       / N;
 
         // Camera azimuth from eye→target direction in XY plane
         float az  = std::atan2(camEye.x - camTarget.x, -(camEye.y - camTarget.y));
@@ -232,7 +234,7 @@ public:
 
         // Rebuild vertex heights on camera-aligned grid
         for (int r = 0; r < N1; ++r) {
-            float v = -kExtentFwd + r * stepF;
+            float v = -extFwd + r * stepF;
             for (int c = 0; c < N1; ++c) {
                 float u  = -kExtentRight + c * stepR;
                 float wx =  camTarget.x + u * caz - v * saz;

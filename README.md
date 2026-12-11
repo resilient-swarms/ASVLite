@@ -112,7 +112,7 @@ count_mesh_cells_along_edge = 20 # Number of mesh cells along one edge of the se
 - **Physical sea surface** — Bretschneider wave spectrum rendered on a camera-aligned mesh that fills the viewport at all camera angles. Adjustable significant wave height (Hs), mean wave direction, random seed, and number of component waves (9 / 15 / 31).
 - **Two ASVs** — rendered as coloured discs with vertical masts (orange = ASV 0, blue = ASV 1); both float freely under wave forces with no thrust applied.
 - **Rendering controls** — live sliders for mesh density (32–256, triggers GPU rebuild), procedural ripple detail, sun glint sharpness, and whitecap amount. Whitecaps scale automatically with Hs so they remain realistic across all sea states.
-- **Orbit camera** — left-drag to orbit, right-drag to pan, scroll to zoom; compass rose and wave-direction indicator in the corner.
+- **Orbit camera** — left-drag to orbit, right-drag to pan, scroll to zoom (5–400 m); compass rose and wave-direction indicator in the corner. The wave mesh depth scales automatically with camera distance so the ocean always fills the viewport at any elevation angle.
 - **Trajectory panel** — 2D top-down plot of both ASV paths with matching colours, auto-zoomed to keep both visible, and a live simulation clock (`T MM:SS.s`).
 - **Simulation controls** — Pause/Restart, speed multiplier (1–200×), and z-exaggeration slider.
 

@@ -41,7 +41,7 @@ struct Camera {
     }
 
     void zoom(float factor) {
-        distance = std::clamp(distance * factor, 5.0f, 800.0f);
+        distance = std::clamp(distance * factor, 5.0f, 400.0f);
     }
 
     void pan(float dx, float dy, glm::vec3& target) {
