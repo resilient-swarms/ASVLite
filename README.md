@@ -103,6 +103,46 @@ sea_surface_position = [1000.0, 1000.0] # Position of the bottom-left corner of 
 count_mesh_cells_along_edge = 20 # Number of mesh cells along one edge of the sea surface. A larger number means a finer sea surface mesh.
 ```
 
+## Local OpenGL Visualizer
+
+`vis_local/` is a real-time 3D visualizer for two ASVs on a physically simulated irregular sea surface. It uses Dear ImGui + ImPlot for the UI and OpenGL 3.3 for rendering, and runs on Linux (or Windows via WSLg).
+
+### Features
+
+- **Physical sea surface** — Bretschneider wave spectrum rendered on a camera-aligned mesh that fills the viewport at all camera angles. Adjustable significant wave height (Hs), mean wave direction, random seed, and number of component waves (9 / 15 / 31).
+- **Two ASVs** — rendered as coloured discs with vertical masts (orange = ASV 0, blue = ASV 1); both float freely under wave forces with no thrust applied.
+- **Rendering controls** — live sliders for mesh density (32–256, triggers GPU rebuild), procedural ripple detail, sun glint sharpness, and whitecap amount. Whitecaps scale automatically with Hs so they remain realistic across all sea states.
+- **Orbit camera** — left-drag to orbit, right-drag to pan, scroll to zoom; compass rose and wave-direction indicator in the corner.
+- **Trajectory panel** — 2D top-down plot of both ASV paths with matching colours, auto-zoomed to keep both visible, and a live simulation clock (`T MM:SS.s`).
+- **Simulation controls** — Pause/Restart, speed multiplier (1–200×), and z-exaggeration slider.
+
+### Dependencies
+
+| Library | Purpose |
+|---------|---------|
+| GLFW 3 | Window & input |
+| GLEW | OpenGL extension loading |
+| GLM | Math |
+| Dear ImGui | UI panels |
+| ImPlot | Trajectory plot |
+
+### Building
+
+```bash
+cd vis_local
+bash build.sh          # output: vis_local/asvlite_local
+```
+
+The script compiles `main.cpp` together with the ImGui and ImPlot sources in `~/third_party/`. Edit `build.sh` to adjust those paths.
+
+### Running
+
+```bash
+DISPLAY=:0 ./asvlite_local
+```
+
+On WSL2 with WSLg the window appears on the Windows desktop automatically.
+
 ## Using ASVLite as a software library
 
 For details of the programming interface provided by ASVLite, refer to the Doxygen generated documentation `doc/html/index.html`.

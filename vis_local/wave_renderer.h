@@ -87,16 +87,21 @@ void main() {
     // Sharp sun glint (BlinnPhong)
     col += vec3(1.00, 0.97, 0.88) * pow(NdH, uGlintPow) * 2.2;
 
-    // Whitecaps at crests
-    float foam = smoothstep(0.62, 0.90, t01);
-    col = mix(col, vec3(0.90, 0.96, 1.00), foam * uFoamAmt);
+    // Distance to camera — used for both foam fade and fog
+    float rawDist = length(uCamEye - vWorldPos);
+
+    // Whitecaps: noise breaks up blocky mesh-resolution patches; fade with distance
+    float fnoise = sin(p.x * 6.3 + t * 1.3) * sin(p.y * 4.9 - t * 0.8) * 0.06
+                 + sin(p.x * 11.7 - p.y * 8.1 + t * 2.1) * 0.03;
+    float foamFade = clamp(1.0 - rawDist / 150.0, 0.0, 1.0);
+    float foam = smoothstep(0.68, 0.94, t01 + fnoise);
+    col = mix(col, vec3(0.92, 0.97, 1.00), foam * uFoamAmt * foamFade);
 
     // Subsurface scatter: upward-facing troughs glow blue-green
     float upward = max(dot(N, vec3(0,0,1)), 0.0);
     col += vec3(0.00, 0.06, 0.15) * upward * (1.0 - t01) * 0.6;
 
     // Distance fog: fades finite grid edges seamlessly into sky
-    float rawDist = length(uCamEye - vWorldPos);
     float fogDist = max(0.0, rawDist - 80.0);  // first 80 m from camera stays clear
     float fogF    = exp(-fogDist * fogDist * 0.00001);
     vec3  fogCol  = vec3(0.20, 0.50, 0.75);    // horizon ocean — matches background plane
@@ -308,9 +313,22 @@ public:
             glm::vec3 col = (i==0) ? glm::vec3(1.0f,0.44f,0.26f) : glm::vec3(0.26f,0.70f,1.0f);
             glUniform3fv(glGetUniformLocation(hullProg_,"uColor"), 1, glm::value_ptr(col));
             float physR = (float)st.B_wl / 2.0f;
-            float visR  = std::max(physR, 2.0f);  // visible minimum 2 m radius
-            drawHullDisc((float)st.x,(float)st.y,(float)st.z*zExag,
+            float visR  = std::max(physR, 5.0f);  // visible minimum 5 m radius
+            float cz    = (float)st.z * zExag;
+            drawHullDisc((float)st.x,(float)st.y, cz,
                          (float)st.yaw_N, visR, (float)(st.D-st.T)*zExag);
+            // Vertical mast — easy to spot from any camera angle
+            float mastPts[] = {
+                (float)st.x, (float)st.y, cz,
+                (float)st.x, (float)st.y, cz + 8.0f * zExag
+            };
+            glBindVertexArray(hullVao_);
+            glBindBuffer(GL_ARRAY_BUFFER, hullVbo_);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(mastPts), mastPts, GL_STREAM_DRAW);
+            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
+            glEnableVertexAttribArray(0);
+            glLineWidth(2.0f);
+            glDrawArrays(GL_LINES, 0, 2);
         }
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0);

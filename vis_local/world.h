@@ -43,15 +43,13 @@ struct World : WorldBase {
     ASVLite::Asv<kWN>         asv0;
     ASVLite::Asv<kWN>         asv1;
 
-    ASVLite::Geometry::Coordinates3D thrust_pos{};
-    ASVLite::Geometry::Coordinates3D thrust_fwd{0.1, 0.0, 0.0};
     ASVLite::Geometry::Coordinates3D zero3d{};
 
     void step(double speed_mul = 1.0) override {
         if (paused) return;
         int steps = std::max(1, static_cast<int>(speed_mul));
         for (int s = 0; s < steps; ++s) {
-            asv0.step_simulation(thrust_pos, thrust_fwd);
+            asv0.step_simulation(zero3d, zero3d);
             asv1.step_simulation(zero3d, zero3d);
             sim_time += kDt;
             if (++traj_counter >= kTrajEvery) {
