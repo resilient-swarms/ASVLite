@@ -82,7 +82,7 @@ struct World : WorldBase {
 // Factory — only instantiates the three listed sizes
 inline std::unique_ptr<WorldBase> makeWorld(int n, double hs, double headN, int seed) {
     switch (n) {
-        case  7: return std::make_unique<World< 7>>(hs, headN, seed);
+        case  9: return std::make_unique<World< 9>>(hs, headN, seed);
         case 31: return std::make_unique<World<31>>(hs, headN, seed);
         default: return std::make_unique<World<15>>(hs, headN, seed);
     }

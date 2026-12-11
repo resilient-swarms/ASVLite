@@ -200,10 +200,10 @@ int main(int argc, char** argv) {
         ImGui::SliderFloat("Hs (m)",         &waveHs,      0.1f, 8.0f,   "%.1f");
         ImGui::SliderFloat("Wave dir (deg)", &waveHeadDeg, 0.0f, 360.0f, "%.0f");
         ImGui::SliderInt  ("Seed",           &waveSeed,    0,    999);
-        // N component waves: 7 = fast/coarse, 15 = default, 31 = realistic
-        static const char* kNLabels[] = {"7 (fast)", "15 (default)", "31 (realistic)"};
-        static const int   kNVals[]   = {7, 15, 31};
-        int nIdx = (waveN == 7) ? 0 : (waveN == 31) ? 2 : 1;
+        // N component waves: minimum safe odd N is 9 (Bretschneider spectrum constraint)
+        static const char* kNLabels[] = {"9 (fast)", "15 (default)", "31 (realistic)"};
+        static const int   kNVals[]   = {9, 15, 31};
+        int nIdx = (waveN == 9) ? 0 : (waveN == 31) ? 2 : 1;
         if (ImGui::Combo("Wave components", &nIdx, kNLabels, 3))
             waveN = kNVals[nIdx];
         ImGui::TextDisabled("(sim restarts on change)");
@@ -259,6 +259,7 @@ int main(int argc, char** argv) {
             int vpW = std::max(16, (int)avail.x);
             int vpH = std::max(16, (int)avail.y);
             camEye = cam.eye(camTarget);
+            wr.hs = waveHs;
             wr.render(*world, camEye, camTarget, zExag, vpW, vpH);
 
             ImGui::Image((ImTextureID)(intptr_t)wr.fboTexture(), avail, {0,1}, {1,0});

@@ -44,6 +44,7 @@ uniform float uTime;
 uniform float uRippleStr;   // procedural ripple normal strength  (0=flat, 1=choppy)
 uniform float uGlintPow;    // sun glint Blinn-Phong exponent     (high=sharp, low=broad)
 uniform float uFoamAmt;     // whitecap/foam mix at crests        (0=none, 1=full)
+uniform float uHs;          // significant wave height (m) — scales colour/foam to sea state
 
 void main() {
     vec3 N = normalize(vNorm);
@@ -65,9 +66,9 @@ void main() {
     float NdH = max(dot(N, H), 0.0);
     float NdV = max(dot(N, V), 0.0);
 
-    // Water height normalised 0=trough 1=crest
+    // Water height normalised 0=trough 1=crest, scaled to sea state
     float h   = vWorldPos.z / uZExag;
-    float t01 = clamp(h * 0.5 + 0.5, 0.0, 1.0);
+    float t01 = clamp(h / max(uHs, 0.5) + 0.5, 0.0, 1.0);
 
     // Water colour: deep blue → mid turquoise → bright cyan
     vec3 deepCol  = vec3(0.02, 0.10, 0.36);
@@ -149,6 +150,7 @@ public:
     float rippleStr = 0.40f;  // procedural ripple normal strength
     float glintPow  = 350.0f; // sun glint Blinn-Phong exponent
     float foamAmt   = 0.85f;  // whitecap mix at crests
+    float hs        = 2.0f;   // significant wave height (m) — set from sea-state params
 
     WaveRenderer() = default;
 
@@ -292,6 +294,7 @@ public:
         glUniform1f (glGetUniformLocation(waveProg_,"uZExag"),     zExag);
         glUniform1f (glGetUniformLocation(waveProg_,"uTime"),      (float)world.sim_time);
         glUniform1f (glGetUniformLocation(waveProg_,"uRippleStr"), rippleStr);
+        glUniform1f (glGetUniformLocation(waveProg_,"uHs"),        hs);
         glUniform1f (glGetUniformLocation(waveProg_,"uGlintPow"),  glintPow);
         glUniform1f (glGetUniformLocation(waveProg_,"uFoamAmt"),   foamAmt);
         glBindVertexArray(waveVao_);
