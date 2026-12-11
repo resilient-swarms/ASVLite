@@ -105,6 +105,12 @@ count_mesh_cells_along_edge = 20 # Number of mesh cells along one edge of the se
 
 ## Local OpenGL Visualizer
 
+| Moderate sea (Hs = 2 m) | High sea state (Hs = 5 m) | Close-up view |
+|:-:|:-:|:-:|
+| ![default view](vis_local/screenshot_default.png) | ![high sea state](vis_local/screenshot_highsea.png) | ![close-up](vis_local/screenshot_closeup.png) |
+
+
+
 `vis_local/` is a real-time 3D visualizer for two ASVs on a physically simulated irregular sea surface. It uses Dear ImGui + ImPlot for the UI and OpenGL 3.3 for rendering, and runs on Linux (or Windows via WSLg).
 
 ### Features
@@ -142,6 +148,19 @@ DISPLAY=:0 ./asvlite_local
 ```
 
 On WSL2 with WSLg the window appears on the Windows desktop automatically.
+
+**Headless screenshot mode** — render N frames then save a PPM and exit (useful for CI or scripted image capture):
+
+```bash
+DISPLAY=:0 ./asvlite_local --frames 600 --screenshot out.ppm \
+    --hs 5.0 --el 15 --az -40 --dist 200
+```
+
+Flags: `--hs <m>` significant wave height · `--el <deg>` camera elevation · `--az <deg>` camera azimuth · `--dist <m>` camera distance · `--speed <N>` simulation speed multiplier.
+
+### ASV count and start positions
+
+The visualizer currently runs two ASVs with fixed start positions (ASV 0 at the origin, ASV 1 at 20 m East). These are set in `world.h`. The sea-state parameters (Hs, wave direction, seed, component count) are adjusted live through the GUI sliders. The TOML configuration file described in [Running the simulator](#running-the-simulator) is for the legacy C command-line simulator only and is not used by this visualizer.
 
 ## Using ASVLite as a software library
 

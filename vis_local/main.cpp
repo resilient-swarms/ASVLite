@@ -75,11 +75,21 @@ static void writePPM(const char* path, int W, int H) {
 }
 
 int main(int argc, char** argv) {
-    int  maxFrames = 0;
-    char screenshotPath[256] = {};
+    int   maxFrames = 0;
+    char  screenshotPath[256] = {};
+    float cli_hs    = -1.f;   // <0 = use default
+    float cli_el    = -1.f;
+    float cli_az    = -9999.f;
+    float cli_dist  = -1.f;
+    int   cli_speed = -1;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i],"--frames")     && i+1<argc) maxFrames = atoi(argv[++i]);
         if (!strcmp(argv[i],"--screenshot") && i+1<argc) strncpy(screenshotPath, argv[++i], 255);
+        if (!strcmp(argv[i],"--hs")         && i+1<argc) cli_hs    = (float)atof(argv[++i]);
+        if (!strcmp(argv[i],"--el")         && i+1<argc) cli_el    = (float)atof(argv[++i]);
+        if (!strcmp(argv[i],"--az")         && i+1<argc) cli_az    = (float)atof(argv[++i]);
+        if (!strcmp(argv[i],"--dist")       && i+1<argc) cli_dist  = (float)atof(argv[++i]);
+        if (!strcmp(argv[i],"--speed")      && i+1<argc) cli_speed = atoi(argv[++i]);
     }
 
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
@@ -114,6 +124,9 @@ int main(int argc, char** argv) {
     int   prevSeed    = waveSeed;
     int   prevN       = waveN;
 
+    if (cli_hs    >= 0.f)    { waveHs    = cli_hs;   prevHs    = waveHs;  }
+    if (cli_speed  > 0)      { /* applied after cam init */ }
+
     auto world = makeWorld(waveN, (double)waveHs,
                            (double)glm::radians(waveHeadDeg), waveSeed);
     WaveRenderer wr;
@@ -124,6 +137,10 @@ int main(int argc, char** argv) {
     int   followAsv  = 0;
 
     Camera    cam;
+    if (cli_el   >= 0.f)       cam.elevation = cli_el;
+    if (cli_az   > -9998.f)    cam.azimuth   = cli_az;
+    if (cli_dist >= 0.f)       cam.distance  = std::clamp(cli_dist, 5.0f, 400.0f);
+    if (cli_speed > 0)         speedSteps    = cli_speed;
     glm::vec3 camTarget{0.0f, 0.0f, 0.0f};
     glm::vec3 panOffset{0.0f, 0.0f, 0.0f};  // world-space offset from follow target
     int       lastFollow = followAsv;

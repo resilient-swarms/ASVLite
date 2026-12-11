@@ -5,6 +5,9 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <vector>
 #include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <algorithm>
 #include "world.h"
 
 // ── Shader sources ────────────────────────────────────────────────────────────
@@ -339,6 +342,28 @@ public:
     GLuint fboTexture() const { return fboTex_; }
     int    fboW()       const { return fboW_;   }
     int    fboH()       const { return fboH_;   }
+
+    // Save the wave FBO as a PPM file (no external dependencies).
+    // Returns true on success.
+    bool savePPM(const char* path) const {
+        int W = fboW_, H = fboH_;
+        std::vector<uint8_t> px(W * H * 3);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+        glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        // OpenGL origin is bottom-left; flip vertically
+        for (int y = 0; y < H / 2; ++y) {
+            uint8_t* a = px.data() + y * W * 3;
+            uint8_t* b = px.data() + (H - 1 - y) * W * 3;
+            std::swap_ranges(a, a + W * 3, b);
+        }
+        FILE* f = std::fopen(path, "wb");
+        if (!f) return false;
+        std::fprintf(f, "P6\n%d %d\n255\n", W, H);
+        std::fwrite(px.data(), 1, px.size(), f);
+        std::fclose(f);
+        return true;
+    }
 
 private:
     void rebuildMesh(int N) {
