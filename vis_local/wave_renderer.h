@@ -18,46 +18,88 @@ uniform mat4 uModel;
 out vec3 vNorm;
 out vec3 vWorldPos;
 void main() {
-    vec4 wp = uModel * vec4(aPos, 1.0);
-    vWorldPos  = wp.xyz;
-    vNorm      = mat3(transpose(inverse(uModel))) * aNorm;
+    vec4 wp   = uModel * vec4(aPos, 1.0);
+    vWorldPos = wp.xyz;
+    vNorm     = mat3(transpose(inverse(uModel))) * aNorm;
     gl_Position = uMVP * vec4(aPos, 1.0);
 }
 )GLSL";
 
+// Video-game quality ocean shader:
+//   - CPU mesh provides physical wave shapes (from ASVLite SeaSurface)
+//   - Animated procedural ripples for sub-metre surface detail
+//   - Bright turquoise/cyan palette with whitecaps at crests
+//   - Fresnel sky reflection, sharp specular sun glint
+//   - Subsurface scatter hint in deep troughs
 static const char* kWaveFrag = R"GLSL(
 #version 330 core
-in vec3 vNorm;
-in vec3 vWorldPos;
+in  vec3 vNorm;
+in  vec3 vWorldPos;
 out vec4 fragColor;
 
-uniform vec3  uLightDir;    // normalised, world space
+uniform vec3  uLightDir;
+uniform vec3  uCamEye;
 uniform float uZExag;
 uniform float uTime;
+uniform float uRippleStr;   // procedural ripple normal strength  (0=flat, 1=choppy)
+uniform float uGlintPow;    // sun glint Blinn-Phong exponent     (high=sharp, low=broad)
+uniform float uFoamAmt;     // whitecap/foam mix at crests        (0=none, 1=full)
 
 void main() {
     vec3 N = normalize(vNorm);
-    // Blinn-Phong
+
+    // Procedural ripple detail — two crossed wave families, animated
+    vec2  p  = vWorldPos.xy;
+    float t  = uTime;
+    float nx = sin(p.x * 0.52 + p.y * 0.31 + t * 1.9) * 0.24
+             + sin(p.x * 0.94 - p.y * 0.57 + t * 2.7) * 0.13;
+    float ny = sin(p.y * 0.48 - p.x * 0.39 + t * 1.5) * 0.24
+             + sin(p.y * 0.82 + p.x * 0.51 + t * 2.1) * 0.13;
+    N = normalize(N + vec3(nx, ny, 0.0) * uRippleStr);
+
+    // Accurate per-pixel view direction (changes as user orbits)
+    vec3  V   = normalize(uCamEye - vWorldPos);
     vec3  L   = normalize(uLightDir);
-    float diff = max(dot(N, L), 0.0);
-    vec3  V   = normalize(vec3(0.0, -1.0, 2.0));
     vec3  H   = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 64.0);
+    float NdL = max(dot(N, L), 0.0);
+    float NdH = max(dot(N, H), 0.0);
+    float NdV = max(dot(N, V), 0.0);
 
-    // Water colour: deep blue-green, brightens at crests
-    float h   = vWorldPos.z / uZExag;             // un-exaggerated height
-    float t01 = clamp(h * 0.4 + 0.5, 0.0, 1.0);  // 0=trough, 1=crest
-    vec3 deepCol  = vec3(0.02,  0.08, 0.20);
-    vec3 crestCol = vec3(0.10,  0.45, 0.65);
-    vec3 baseCol  = mix(deepCol, crestCol, t01);
+    // Water height normalised 0=trough 1=crest
+    float h   = vWorldPos.z / uZExag;
+    float t01 = clamp(h * 0.5 + 0.5, 0.0, 1.0);
 
-    // Fresnel toward sky-blue at glancing angles
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-    vec3  skyCol = vec3(0.45, 0.70, 0.90);
-    vec3  col = mix(baseCol, skyCol, fres * 0.35);
+    // Water colour: deep blue → mid turquoise → bright cyan
+    vec3 deepCol  = vec3(0.02, 0.10, 0.36);
+    vec3 midCol   = vec3(0.04, 0.44, 0.66);
+    vec3 crestCol = vec3(0.10, 0.76, 0.84);
+    vec3 baseCol  = mix(deepCol, mix(midCol, crestCol, t01 * t01), sqrt(t01));
 
-    col = col * (0.4 + 0.6 * diff) + vec3(0.9) * spec * 0.35;
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    // Fresnel: glancing angles reflect sky
+    float fresnel = pow(1.0 - NdV, 4.0);
+    vec3  skyCol  = vec3(0.52, 0.76, 0.96);
+    vec3  col     = mix(baseCol, skyCol, fresnel * 0.60);
+
+    // Diffuse with generous ambient floor (no pure-black troughs)
+    col = col * (0.48 + 0.52 * NdL);
+
+    // Sharp sun glint (BlinnPhong)
+    col += vec3(1.00, 0.97, 0.88) * pow(NdH, uGlintPow) * 2.2;
+
+    // Whitecaps at crests
+    float foam = smoothstep(0.62, 0.90, t01);
+    col = mix(col, vec3(0.90, 0.96, 1.00), foam * uFoamAmt);
+
+    // Subsurface scatter: upward-facing troughs glow blue-green
+    float upward = max(dot(N, vec3(0,0,1)), 0.0);
+    col += vec3(0.00, 0.06, 0.15) * upward * (1.0 - t01) * 0.6;
+
+    // Distance fog: fades finite grid edges seamlessly into sky
+    float rawDist = length(uCamEye - vWorldPos);
+    float fogDist = max(0.0, rawDist - 80.0);  // first 80 m from camera stays clear
+    float fogF    = exp(-fogDist * fogDist * 0.00001);
+    vec3  fogCol  = vec3(0.20, 0.50, 0.75);    // horizon ocean — matches background plane
+    fragColor = vec4(mix(fogCol, clamp(col, 0.0, 1.0), fogF), 1.0);
 }
 )GLSL";
 
@@ -82,19 +124,13 @@ static GLuint compileShader(GLenum type, const char* src) {
     glShaderSource(s, 1, &src, nullptr);
     glCompileShader(s);
     GLint ok; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char buf[512]; glGetShaderInfoLog(s, 512, nullptr, buf);
-        fprintf(stderr, "Shader error: %s\n", buf);
-    }
+    if (!ok) { char buf[512]; glGetShaderInfoLog(s,512,nullptr,buf); fprintf(stderr,"Shader: %s\n",buf); }
     return s;
 }
-
 static GLuint linkProgram(const char* vert, const char* frag) {
-    GLuint vs = compileShader(GL_VERTEX_SHADER, vert);
-    GLuint fs = compileShader(GL_FRAGMENT_SHADER, frag);
-    GLuint p  = glCreateProgram();
-    glAttachShader(p, vs); glAttachShader(p, fs);
-    glLinkProgram(p);
+    GLuint vs=compileShader(GL_VERTEX_SHADER,vert), fs=compileShader(GL_FRAGMENT_SHADER,frag);
+    GLuint p=glCreateProgram();
+    glAttachShader(p,vs); glAttachShader(p,fs); glLinkProgram(p);
     glDeleteShader(vs); glDeleteShader(fs);
     return p;
 }
@@ -103,9 +139,16 @@ static GLuint linkProgram(const char* vert, const char* frag) {
 
 class WaveRenderer {
 public:
-    // Grid resolution and half-extent (metres around camera target)
-    static constexpr int    kGridN  = 128;
-    static constexpr float  kExtent = 60.0f;  // ±60 m in close-up view
+    // Camera-aligned grid: wide perpendicular to view, shallow along depth axis.
+    // 500 m right/left fills the horizontal FOV at the horizon; 200 m fwd/back is enough depth.
+    static constexpr float kExtentRight = 500.0f;
+    static constexpr float kExtentFwd   = 200.0f;
+
+    // Public knobs — change any of these between frames; mesh rebuilds automatically.
+    int   meshN     = 128;    // grid vertices per side (32–256)
+    float rippleStr = 0.40f;  // procedural ripple normal strength
+    float glintPow  = 350.0f; // sun glint Blinn-Phong exponent
+    float foamAmt   = 0.85f;  // whitecap mix at crests
 
     WaveRenderer() = default;
 
@@ -113,137 +156,157 @@ public:
         waveProg_ = linkProgram(kWaveVert, kWaveFrag);
         hullProg_ = linkProgram(kHullVert, kHullFrag);
 
-        // Wave mesh — grid of (kGridN+1)² vertices, indexed as quads→triangles
-        int N1 = kGridN + 1;
-        verts_.resize(N1 * N1 * 6, 0.0f);  // x,y,z,nx,ny,nz per vertex
-        // Indices
-        for (int r = 0; r < kGridN; ++r)
-            for (int c = 0; c < kGridN; ++c) {
-                int i = r * N1 + c;
-                indices_.push_back(i);       indices_.push_back(i+1);
-                indices_.push_back(i+N1+1);
-                indices_.push_back(i);       indices_.push_back(i+N1+1);
-                indices_.push_back(i+N1);
-            }
-
-        glGenVertexArrays(1, &waveVao_);
-        glGenBuffers(1, &waveVbo_);
-        glGenBuffers(1, &waveEbo_);
-
+        glGenVertexArrays(1, &waveVao_); glGenBuffers(1, &waveVbo_); glGenBuffers(1, &waveEbo_);
         glBindVertexArray(waveVao_);
         glBindBuffer(GL_ARRAY_BUFFER, waveVbo_);
-        glBufferData(GL_ARRAY_BUFFER, verts_.size()*4, nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW);       // placeholder
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, waveEbo_);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices_.size()*4, indices_.data(), GL_STATIC_DRAW);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (void*)0);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (void*)12);
-        glEnableVertexAttribArray(1);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, 4, nullptr, GL_DYNAMIC_DRAW); // placeholder
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (void*)0);  glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (void*)12); glEnableVertexAttribArray(1);
         glBindVertexArray(0);
+        rebuildMesh(meshN);  // upload real data
 
-        // Hull VAO (simple cylinder ring, rebuilt per frame)
-        glGenVertexArrays(1, &hullVao_);
-        glGenBuffers(1, &hullVbo_);
+        glGenVertexArrays(1, &hullVao_); glGenBuffers(1, &hullVbo_);
+
+        // Background ocean plane at z=0, ±2000 m — rendered depth-write-off
+        static const float kBgPts[] = {
+            -2000,-2000,0,  2000,-2000,0,  2000, 2000,0,
+            -2000,-2000,0,  2000, 2000,0, -2000, 2000,0
+        };
+        glGenVertexArrays(1, &bgVao_); glGenBuffers(1, &bgVbo_);
+        glBindVertexArray(bgVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, bgVbo_);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(kBgPts), kBgPts, GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, nullptr);
+        glEnableVertexAttribArray(0);
+        glBindVertexArray(0);
 
         initFbo(1280, 720);
     }
 
     void initFbo(int W, int H) {
-        if (fbo_) { glDeleteFramebuffers(1, &fbo_); glDeleteTextures(1, &fboTex_); glDeleteRenderbuffers(1, &fboDepth_); }
-        fboW_ = W; fboH_ = H;
-        glGenFramebuffers(1, &fbo_);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-        glGenTextures(1, &fboTex_);
-        glBindTexture(GL_TEXTURE_2D, fboTex_);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, W, H, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fboTex_, 0);
-        glGenRenderbuffers(1, &fboDepth_);
-        glBindRenderbuffer(GL_RENDERBUFFER, fboDepth_);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fboDepth_);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (fbo_) {
+            glDeleteFramebuffers(1,&fbo_);
+            glDeleteTextures(1,&fboTex_);
+            glDeleteRenderbuffers(1,&fboDepth_);
+        }
+        fboW_=W; fboH_=H;
+        glGenFramebuffers(1,&fbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER,fbo_);
+        glGenTextures(1,&fboTex_);
+        glBindTexture(GL_TEXTURE_2D,fboTex_);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGB,W,H,0,GL_RGB,GL_UNSIGNED_BYTE,nullptr);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,fboTex_,0);
+        glGenRenderbuffers(1,&fboDepth_);
+        glBindRenderbuffer(GL_RENDERBUFFER,fboDepth_);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,W,H);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,fboDepth_);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
     }
 
-    // Render the scene into the FBO. target = world (tx,ty) camera looks at.
-    void render(const World& world, float tx, float ty, float zExag,
-                int vpW, int vpH)
+    void render(const WorldBase& world,
+                glm::vec3 camEye, glm::vec3 camTarget,
+                float zExag, int vpW, int vpH)
     {
         if (vpW != fboW_ || vpH != fboH_) initFbo(vpW, vpH);
+        int N = std::clamp(meshN, 32, 256);
+        if (N != meshN_) rebuildMesh(N);
 
-        int N1 = kGridN + 1;
-        float step = 2.0f * kExtent / kGridN;
-        float ox = tx - kExtent, oy = ty - kExtent;
+        int   N1    = N + 1;
+        float stepR = 2.0f * kExtentRight / N;
+        float stepF = 2.0f * kExtentFwd   / N;
 
-        // ── Rebuild vertex buffer ──
+        // Camera azimuth from eye→target direction in XY plane
+        float az  = std::atan2(camEye.x - camTarget.x, -(camEye.y - camTarget.y));
+        float caz = std::cos(az), saz = std::sin(az);
+
+        // Rebuild vertex heights on camera-aligned grid
         for (int r = 0; r < N1; ++r) {
+            float v = -kExtentFwd + r * stepF;
             for (int c = 0; c < N1; ++c) {
-                float wx = ox + c * step;
-                float wy = oy + r * step;
-                float ez = (float)world.elevation(wx, wy) * zExag;
-                int base = (r * N1 + c) * 6;
-                verts_[base+0] = wx; verts_[base+1] = wy; verts_[base+2] = ez;
-                // Normals via central differences (filled in second pass)
+                float u  = -kExtentRight + c * stepR;
+                float wx =  camTarget.x + u * caz - v * saz;
+                float wy =  camTarget.y + u * saz + v * caz;
+                int   b  = (r * N1 + c) * 6;
+                verts_[b+0] = wx;
+                verts_[b+1] = wy;
+                verts_[b+2] = (float)world.elevation(wx, wy) * zExag;
             }
         }
-        // Central-difference normals
-        for (int r = 0; r < N1; ++r) {
+
+        // Central-difference normals (world-space, accounts for camera orientation)
+        for (int r = 0; r < N1; ++r)
             for (int c = 0; c < N1; ++c) {
-                int cl = std::max(c-1,0), cr2 = std::min(c+1, kGridN);
-                int rl = std::max(r-1,0), rr  = std::min(r+1, kGridN);
-                float dzdc = verts_[(r*N1+cr2)*6+2] - verts_[(r*N1+cl)*6+2];
-                float dzdr = verts_[(rr*N1+c)*6+2]  - verts_[(rl*N1+c)*6+2];
-                float dxdc = (cr2-cl)*step, dydr = (rr-rl)*step;
-                // normal = (-dzdc/dxdc, -dzdr/dydr, 1) normalised
-                glm::vec3 n{-dzdc/dxdc, -dzdr/dydr, 1.0f};
-                n = glm::normalize(n);
-                int base = (r*N1+c)*6;
-                verts_[base+3]=n.x; verts_[base+4]=n.y; verts_[base+5]=n.z;
+                int cl = std::max(c-1,0), cr2 = std::min(c+1,N);
+                int rl = std::max(r-1,0), rr  = std::min(r+1,N);
+                float Dzc = (verts_[(r*N1+cr2)*6+2] - verts_[(r*N1+cl)*6+2]) / (cr2-cl);
+                float Dzr = (verts_[(rr*N1+c)*6+2]  - verts_[(rl*N1+c)*6+2]) / (rr-rl);
+                glm::vec3 n = glm::normalize(glm::vec3(
+                     stepR * saz * Dzr - stepF * caz * Dzc,
+                    -stepF * saz * Dzc - stepR * caz * Dzr,
+                     stepR * stepF));
+                int b = (r*N1+c)*6;
+                verts_[b+3]=n.x; verts_[b+4]=n.y; verts_[b+5]=n.z;
             }
-        }
 
         glBindBuffer(GL_ARRAY_BUFFER, waveVbo_);
         glBufferSubData(GL_ARRAY_BUFFER, 0, verts_.size()*4, verts_.data());
 
-        // ── Camera: shallow angle (~35° elevation) to see wave faces ──
-        float camDist = kExtent * 1.8f;
-        glm::vec3 eye{tx, ty - camDist * 0.85f, camDist * 0.6f};
-        glm::vec3 centre{tx, ty, 0.0f};
-        glm::mat4 view = glm::lookAt(eye, centre, glm::vec3(0,0,1));
-        float aspect = (float)vpW / vpH;
-        glm::mat4 proj = glm::perspective(glm::radians(45.0f), aspect, 0.1f, 1000.0f);
-        glm::mat4 mvp  = proj * view;
-        glm::mat4 mdl  = glm::mat4(1.0f);
+        glm::mat4 view  = glm::lookAt(camEye, camTarget, glm::vec3(0,0,1));
+        float     aspect= (float)vpW / vpH;
+        glm::mat4 proj  = glm::perspective(glm::radians(55.0f), aspect, 0.5f, 2000.0f);
+        glm::mat4 mvp   = proj * view;
+        glm::mat4 mdl   = glm::mat4(1.0f);
 
-        // ── Render into FBO ──
         glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
         glViewport(0, 0, vpW, vpH);
         glEnable(GL_DEPTH_TEST);
-        glClearColor(0.05f, 0.07f, 0.12f, 1.0f);
+        glClearColor(0.20f, 0.50f, 0.75f, 1.0f);  // ocean horizon (matches bg plane + fog)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
+        // Background ocean plane — depth-write disabled so wave troughs aren't occluded
+        {
+            glm::mat4 bgModel = glm::translate(glm::mat4(1.0f),
+                                               glm::vec3(camTarget.x, camTarget.y, 0.0f));
+            glm::mat4 bgMVP   = proj * view * bgModel;
+            glm::vec3 bgCol{0.20f, 0.50f, 0.75f};
+            glDepthMask(GL_FALSE);
+            glUseProgram(hullProg_);
+            glUniformMatrix4fv(glGetUniformLocation(hullProg_,"uMVP"),   1,GL_FALSE,glm::value_ptr(bgMVP));
+            glUniform3fv      (glGetUniformLocation(hullProg_,"uColor"), 1,          glm::value_ptr(bgCol));
+            glBindVertexArray(bgVao_);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDepthMask(GL_TRUE);
+        }
+
+        // Wave mesh
+        glm::vec3 lightDir = glm::normalize(glm::vec3(1.0f, 0.4f, 1.2f));
         glUseProgram(waveProg_);
         glUniformMatrix4fv(glGetUniformLocation(waveProg_,"uMVP"),   1,GL_FALSE,glm::value_ptr(mvp));
         glUniformMatrix4fv(glGetUniformLocation(waveProg_,"uModel"), 1,GL_FALSE,glm::value_ptr(mdl));
-        glm::vec3 lightDir = glm::normalize(glm::vec3(0.4f, 0.6f, 1.0f));
-        glUniform3fv(glGetUniformLocation(waveProg_,"uLightDir"), 1, glm::value_ptr(lightDir));
-        glUniform1f (glGetUniformLocation(waveProg_,"uZExag"), zExag);
-        glUniform1f (glGetUniformLocation(waveProg_,"uTime"),  (float)world.sim_time);
+        glUniform3fv(glGetUniformLocation(waveProg_,"uLightDir"),  1, glm::value_ptr(lightDir));
+        glUniform3fv(glGetUniformLocation(waveProg_,"uCamEye"),    1, glm::value_ptr(camEye));
+        glUniform1f (glGetUniformLocation(waveProg_,"uZExag"),     zExag);
+        glUniform1f (glGetUniformLocation(waveProg_,"uTime"),      (float)world.sim_time);
+        glUniform1f (glGetUniformLocation(waveProg_,"uRippleStr"), rippleStr);
+        glUniform1f (glGetUniformLocation(waveProg_,"uGlintPow"),  glintPow);
+        glUniform1f (glGetUniformLocation(waveProg_,"uFoamAmt"),   foamAmt);
         glBindVertexArray(waveVao_);
         glDrawElements(GL_TRIANGLES, (GLsizei)indices_.size(), GL_UNSIGNED_INT, nullptr);
 
-        // ── Draw ASV hulls ──
+        // ASV hulls
         glUseProgram(hullProg_);
-        glUniformMatrix4fv(glGetUniformLocation(hullProg_,"uMVP"), 1, GL_FALSE, glm::value_ptr(mvp));
+        glUniformMatrix4fv(glGetUniformLocation(hullProg_,"uMVP"), 1,GL_FALSE,glm::value_ptr(mvp));
         for (int i = 0; i < kNAsv; ++i) {
             auto st = world.state(i);
             glm::vec3 col = (i==0) ? glm::vec3(1.0f,0.44f,0.26f) : glm::vec3(0.26f,0.70f,1.0f);
             glUniform3fv(glGetUniformLocation(hullProg_,"uColor"), 1, glm::value_ptr(col));
-            // Boost radius so ASV is always visible: min 2.5% of view extent
-            float physR  = (float)st.B_wl / 2.0f;
-            float visR   = std::max(physR, kExtent * 0.025f);
-            drawHullDisc((float)st.x, (float)st.y, (float)st.z * zExag,
+            float physR = (float)st.B_wl / 2.0f;
+            float visR  = std::max(physR, 2.0f);  // visible minimum 2 m radius
+            drawHullDisc((float)st.x,(float)st.y,(float)st.z*zExag,
                          (float)st.yaw_N, visR, (float)(st.D-st.T)*zExag);
         }
 
@@ -255,39 +318,61 @@ public:
     int    fboH()       const { return fboH_;   }
 
 private:
-    // Draw a filled circle (disc) + freeboard ring for one ASV
+    void rebuildMesh(int N) {
+        meshN_ = N;
+        int N1 = N + 1;
+        verts_.assign(N1 * N1 * 6, 0.0f);
+        indices_.clear();
+        indices_.reserve(N * N * 6);
+        for (int r = 0; r < N; ++r)
+            for (int c = 0; c < N; ++c) {
+                int i = r * N1 + c;
+                indices_.push_back(i);       indices_.push_back(i+1);
+                indices_.push_back(i+N1+1);
+                indices_.push_back(i);       indices_.push_back(i+N1+1);
+                indices_.push_back(i+N1);
+            }
+        glBindVertexArray(waveVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, waveVbo_);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)verts_.size()*4, nullptr, GL_DYNAMIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, waveEbo_);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)indices_.size()*4,
+                     indices_.data(), GL_STATIC_DRAW);
+        glBindVertexArray(0);
+    }
+
     void drawHullDisc(float cx, float cy, float cz,
                       float yaw_N, float r, float dz)
     {
         static const int kSeg = 32;
-        std::vector<float> pts;
-        pts.reserve(kSeg * 3);
+        std::vector<float> pts; pts.reserve(kSeg*3);
         for (int i = 0; i < kSeg; ++i) {
             float ang = (float)i / kSeg * 2.0f * (float)M_PI;
-            pts.push_back(cx + r * std::cos(ang));
-            pts.push_back(cy + r * std::sin(ang));
+            pts.push_back(cx + r*std::cos(ang));
+            pts.push_back(cy + r*std::sin(ang));
             pts.push_back(cz);
         }
-        // Top disc
         glBindVertexArray(hullVao_);
         glBindBuffer(GL_ARRAY_BUFFER, hullVbo_);
         glBufferData(GL_ARRAY_BUFFER, pts.size()*4, pts.data(), GL_STREAM_DRAW);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, nullptr);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
         glEnableVertexAttribArray(0);
         glDrawArrays(GL_TRIANGLE_FAN, 0, kSeg);
 
-        // Bow indicator dot on the disc perimeter (white)
-        float bx  = cx + r * std::sin(yaw_N);
-        float by2 = cy + r * std::cos(yaw_N);
-        float dot[3] = {bx, by2, cz + std::max(dz, r * 0.3f) + 0.05f};
-        glBufferData(GL_ARRAY_BUFFER, sizeof(dot), dot, GL_STREAM_DRAW);
+        // Bow indicator
+        float dot3[3] = { cx + r*std::sin(yaw_N),
+                          cy + r*std::cos(yaw_N),
+                          cz + std::max(dz, r*0.3f) + 0.05f };
+        glBufferData(GL_ARRAY_BUFFER, sizeof(dot3), dot3, GL_STREAM_DRAW);
         glPointSize(8.0f);
         glDrawArrays(GL_POINTS, 0, 1);
     }
 
+    int    meshN_   = 0;   // last mesh size uploaded to GPU
     GLuint waveProg_{}, hullProg_{};
     GLuint waveVao_{}, waveVbo_{}, waveEbo_{};
     GLuint hullVao_{}, hullVbo_{};
+    GLuint bgVao_{},   bgVbo_{};
     GLuint fbo_{}, fboTex_{}, fboDepth_{};
     int    fboW_{}, fboH_{};
     std::vector<float>        verts_;

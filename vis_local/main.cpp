@@ -8,23 +8,66 @@
 #include "imgui_impl_opengl3.h"
 #include "implot.h"
 
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
 #include "world.h"
 #include "wave_renderer.h"
 
 #include <memory>
 #include <cstdio>
 #include <cstring>
-#include <chrono>
-#include <string>
+#include <cmath>
+#include <algorithm>
 
-// ── Screenshot helper (--frames N --screenshot path.ppm) ──────────────────────
+// ── Orbit camera ─────────────────────────────────────────────────────────────
+struct Camera {
+    float azimuth   =   0.0f;   // degrees, 0 = camera south of target, looking north
+    float elevation =  30.0f;   // degrees above horizontal
+    float distance  = 180.0f;   // metres (kExtent * 1.5)
+
+    glm::vec3 eye(glm::vec3 target) const {
+        float el = glm::radians(elevation);
+        float az = glm::radians(azimuth);
+        return target + glm::vec3(
+             distance * std::sin(az) * std::cos(el),
+            -distance * std::cos(az) * std::cos(el),
+             distance * std::sin(el));
+    }
+
+    void orbit(float daz, float del) {
+        azimuth   += daz;
+        elevation  = std::clamp(elevation - del, 5.0f, 85.0f);
+    }
+
+    void zoom(float factor) {
+        distance = std::clamp(distance * factor, 5.0f, 800.0f);
+    }
+
+    void pan(float dx, float dy, glm::vec3& target) {
+        float az    = glm::radians(azimuth);
+        float scale = distance * 0.001f;
+        glm::vec3 right  { std::cos(az), std::sin(az), 0.0f};
+        glm::vec3 forward{-std::sin(az), std::cos(az), 0.0f};
+        target -= right   * (dx * scale);
+        target += forward * (dy * scale);
+    }
+
+    // World XY direction (e=east, n=north) → screen offset (x right, y down)
+    std::pair<float,float> worldToScreen(float e, float n) const {
+        float az = glm::radians(azimuth);
+        return { e * std::cos(az) + n * std::sin(az),
+                 e * std::sin(az) - n * std::cos(az) };
+    }
+};
+
+// ── Screenshot helper ─────────────────────────────────────────────────────────
 static void writePPM(const char* path, int W, int H) {
     std::vector<uint8_t> px(W * H * 3);
     glReadPixels(0, 0, W, H, GL_RGB, GL_UNSIGNED_BYTE, px.data());
     FILE* f = fopen(path, "wb");
     if (!f) return;
     fprintf(f, "P6\n%d %d\n255\n", W, H);
-    // flip rows (OpenGL origin is bottom-left)
     for (int r = H-1; r >= 0; --r)
         fwrite(&px[r * W * 3], 1, W * 3, f);
     fclose(f);
@@ -32,9 +75,8 @@ static void writePPM(const char* path, int W, int H) {
 }
 
 int main(int argc, char** argv) {
-    // Parse --frames N --screenshot path
-    int    maxFrames = 0;
-    char   screenshotPath[256] = {};
+    int  maxFrames = 0;
+    char screenshotPath[256] = {};
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i],"--frames")     && i+1<argc) maxFrames = atoi(argv[++i]);
         if (!strcmp(argv[i],"--screenshot") && i+1<argc) strncpy(screenshotPath, argv[++i], 255);
@@ -62,16 +104,30 @@ int main(int argc, char** argv) {
     ImGui_ImplGlfw_InitForOpenGL(win, true);
     ImGui_ImplOpenGL3_Init("#version 330 core");
 
-    auto world = std::make_unique<World>();
+    // Wave parameters — world is rebuilt when these change
+    float waveHs      = 2.0f;
+    float waveHeadDeg = 0.0f;   // CW from North, direction waves travel
+    int   waveSeed    = 42;
+    int   waveN       = 15;     // number of component waves (7 / 15 / 31)
+    float prevHs      = waveHs;
+    float prevHeadDeg = waveHeadDeg;
+    int   prevSeed    = waveSeed;
+    int   prevN       = waveN;
+
+    auto world = makeWorld(waveN, (double)waveHs,
+                           (double)glm::radians(waveHeadDeg), waveSeed);
     WaveRenderer wr;
     wr.init();
 
-    // Simulation speed slider: steps per rendered frame
-    int   speedSteps = 1;    // 1 = real-time (40ms/step at ~25fps)
-    float zExag      = 3.0f; // wave z-exaggeration
-    int   followAsv  = 0;    // which ASV to follow in close-up (-1=mean)
+    int   speedSteps = 1;
+    float zExag      = 3.0f;
+    int   followAsv  = 0;
 
-    // For trajectory plot we need flat arrays
+    Camera    cam;
+    glm::vec3 camTarget{0.0f, 0.0f, 0.0f};
+    glm::vec3 panOffset{0.0f, 0.0f, 0.0f};  // world-space offset from follow target
+    int       lastFollow = followAsv;
+
     auto trajX = [&](int idx) -> std::vector<float> {
         const auto& t = (idx==0) ? world->traj0 : world->traj1;
         std::vector<float> v; v.reserve(t.size());
@@ -90,19 +146,29 @@ int main(int argc, char** argv) {
         if (maxFrames > 0 && frame >= maxFrames) break;
         glfwPollEvents();
 
-        // ── Advance simulation ──
+        // Rebuild world if any sea-state parameter changed
+        if (waveHs != prevHs || waveHeadDeg != prevHeadDeg ||
+            waveSeed != prevSeed || waveN != prevN) {
+            prevHs = waveHs; prevHeadDeg = waveHeadDeg;
+            prevSeed = waveSeed; prevN = waveN;
+            float headWrap = std::fmod(waveHeadDeg, 360.0f);
+            world = makeWorld(waveN, (double)waveHs,
+                              (double)glm::radians(headWrap), waveSeed);
+            panOffset = glm::vec3(0, 0, 0);
+        }
+
         world->step((double)speedSteps);
 
-        // ── Camera target: follow chosen ASV ──
+        // camTarget = followed ASV position + accumulated pan offset
         auto st = world->state(followAsv);
-        float tx = (float)st.x, ty = (float)st.y;
+        if (followAsv != lastFollow) {
+            panOffset  = glm::vec3(0.0f, 0.0f, 0.0f);
+            lastFollow = followAsv;
+        }
+        camTarget = glm::vec3((float)st.x, (float)st.y, 0.0f) + panOffset;
 
-        // ── Render wave close-up into FBO ──
-        // Size from the ImGui panel — use a fixed 800×450 for simplicity
-        // (will be driven by GetContentRegionAvail once the layout is set)
-        wr.render(*world, tx, ty, zExag, 800, 450);
+        glm::vec3 camEye = cam.eye(camTarget);
 
-        // ── ImGui frame ──
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
@@ -110,81 +176,206 @@ int main(int argc, char** argv) {
         int winW, winH; glfwGetFramebufferSize(win, &winW, &winH);
 
         // ── Controls panel ──────────────────────────────────────────────────
-        ImGui::SetNextWindowPos({0, 0}, ImGuiCond_Always);
-        ImGui::SetNextWindowSize({260, (float)winH}, ImGuiCond_Always);
+        ImGui::SetNextWindowPos ({0, 0},             ImGuiCond_Always);
+        ImGui::SetNextWindowSize({270, (float)winH}, ImGuiCond_Always);
         ImGui::Begin("Controls", nullptr,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 
         ImGui::SeparatorText("Simulation");
-        if (ImGui::Button(world->paused ? "Resume##p" : "Pause##p", {120,0}))
+        if (ImGui::Button(world->paused ? "Resume##p" : "Pause##p", {122,0}))
             world->paused = !world->paused;
         ImGui::SameLine();
-        if (ImGui::Button("Restart", {120,0})) {
-            world = std::make_unique<World>();
+        if (ImGui::Button("Restart", {122,0})) {
+            float hw = std::fmod(waveHeadDeg, 360.0f);
+            world = makeWorld(waveN, (double)waveHs,
+                              (double)glm::radians(hw), waveSeed);
+            panOffset = glm::vec3(0, 0, 0);
         }
-
         ImGui::Spacing();
         ImGui::Text("Time: %.1f s", world->sim_time);
-        ImGui::SliderInt("Speed (steps/frame)", &speedSteps, 1, 200);
-        ImGui::SliderFloat("Z exaggeration", &zExag, 1.0f, 10.0f);
+        ImGui::SliderInt("Speed (steps/fr)", &speedSteps, 1, 200);
+        ImGui::SliderFloat("Z exaggeration",  &zExag, 1.0f, 10.0f);
 
-        ImGui::SeparatorText("View");
-        ImGui::Text("Follow ASV:");
-        ImGui::RadioButton("ASV 0", &followAsv, 0); ImGui::SameLine();
-        ImGui::RadioButton("ASV 1", &followAsv, 1);
+        ImGui::SeparatorText("Sea State");
+        ImGui::SliderFloat("Hs (m)",         &waveHs,      0.1f, 8.0f,   "%.1f");
+        ImGui::SliderFloat("Wave dir (deg)", &waveHeadDeg, 0.0f, 360.0f, "%.0f");
+        ImGui::SliderInt  ("Seed",           &waveSeed,    0,    999);
+        // N component waves: 7 = fast/coarse, 15 = default, 31 = realistic
+        static const char* kNLabels[] = {"7 (fast)", "15 (default)", "31 (realistic)"};
+        static const int   kNVals[]   = {7, 15, 31};
+        int nIdx = (waveN == 7) ? 0 : (waveN == 31) ? 2 : 1;
+        if (ImGui::Combo("Wave components", &nIdx, kNLabels, 3))
+            waveN = kNVals[nIdx];
+        ImGui::TextDisabled("(sim restarts on change)");
+
+        ImGui::SeparatorText("Rendering");
+        ImGui::SliderInt  ("Mesh density",   &wr.meshN,     32,  256);
+        ImGui::SliderFloat("Ripple detail",  &wr.rippleStr,  0.0f, 1.0f,    "%.2f");
+        ImGui::SliderFloat("Sun glint",      &wr.glintPow,  10.0f, 1000.0f, "%.0f");
+        ImGui::SliderFloat("Whitecaps",      &wr.foamAmt,    0.0f, 1.0f,    "%.2f");
+
+        ImGui::SeparatorText("Camera");
+        ImGui::Text("az %.0f  el %.0f  d %.0f m",
+                    cam.azimuth, cam.elevation, cam.distance);
+        if (ImGui::Button("Reset view")) {
+            cam = Camera{};
+            panOffset = glm::vec3(0.0f, 0.0f, 0.0f);
+        }
+        ImGui::TextDisabled("LMB drag: orbit");
+        ImGui::TextDisabled("RMB drag: pan");
+        ImGui::TextDisabled("Scroll: zoom");
+
+        ImGui::SeparatorText("Follow");
+        ImGui::RadioButton("ASV 0##f", &followAsv, 0); ImGui::SameLine();
+        ImGui::RadioButton("ASV 1##f", &followAsv, 1);
+
+        auto s0 = world->state(0);
+        auto s1 = world->state(1);
 
         ImGui::SeparatorText("ASV 0");
-        auto s0 = world->state(0);
         ImGui::Text("pos  (%.2f, %.2f, %.3f) m", s0.x, s0.y, s0.z);
-        ImGui::Text("yaw_N %.1f°", s0.yaw_N * 180.0 / M_PI);
+        ImGui::Text("yaw_N %.1f deg", s0.yaw_N * 180.0 / M_PI);
 
         ImGui::SeparatorText("ASV 1");
-        auto s1 = world->state(1);
         ImGui::Text("pos  (%.2f, %.2f, %.3f) m", s1.x, s1.y, s1.z);
-        ImGui::Text("yaw_N %.1f°", s1.yaw_N * 180.0 / M_PI);
+        ImGui::Text("yaw_N %.1f deg", s1.yaw_N * 180.0 / M_PI);
 
         ImGui::End();
 
-        // ── Close-up wave view ──────────────────────────────────────────────
-        float panelX = 260.0f, panelW = (float)winW - 260.0f;
-        float topH   = (float)winH * 0.60f;
-        ImGui::SetNextWindowPos({panelX, 0}, ImGuiCond_Always);
+        // ── Close-up wave view — no padding, no title bar ────────────────────
+        float panelX = 270.0f, panelW = (float)winW - 270.0f;
+        float topH   = (float)winH * 0.62f;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,  ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::SetNextWindowPos ({panelX, 0},    ImGuiCond_Always);
         ImGui::SetNextWindowSize({panelW, topH}, ImGuiCond_Always);
         ImGui::Begin("Close-up", nullptr,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
+            ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar |
+            ImGuiWindowFlags_NoTitleBar);
+        ImGui::PopStyleVar(2);
         {
             ImVec2 avail = ImGui::GetContentRegionAvail();
             int vpW = std::max(16, (int)avail.x);
             int vpH = std::max(16, (int)avail.y);
-            if (vpW != wr.fboW() || vpH != wr.fboH()) {
-                // Re-render at correct size
-                wr.render(*world, tx, ty, zExag, vpW, vpH);
+            camEye = cam.eye(camTarget);
+            wr.render(*world, camEye, camTarget, zExag, vpW, vpH);
+
+            ImGui::Image((ImTextureID)(intptr_t)wr.fboTexture(), avail, {0,1}, {1,0});
+            ImVec2 imageMin = ImGui::GetItemRectMin();
+
+            // Invisible button over the image to capture mouse events
+            ImGui::SetCursorScreenPos(imageMin);
+            ImGui::InvisibleButton("##waveview", avail,
+                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+
+            if (ImGui::IsItemHovered()) {
+                float wheel = ImGui::GetIO().MouseWheel;
+                if (wheel != 0.0f) cam.zoom(1.0f - wheel * 0.12f);
             }
-            // Flip UVs: OpenGL y=0 is bottom
-            ImGui::Image((ImTextureID)(intptr_t)wr.fboTexture(),
-                         avail, {0,1}, {1,0});
+            if (ImGui::IsItemActive()) {
+                ImVec2 d = ImGui::GetIO().MouseDelta;
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+                    cam.orbit(d.x * 0.4f, d.y * 0.4f);
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+                    cam.pan(d.x, d.y, panOffset);
+                    // Clamp pan so ASVs stay within the wave mesh (half-extent 240m, guard 60m)
+                    panOffset.x = std::clamp(panOffset.x, -180.0f, 180.0f);
+                    panOffset.y = std::clamp(panOffset.y, -180.0f, 180.0f);
+                }
+            }
+
+            // ── Compass rose (top-right corner) ──────────────────────────────
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            float cr = 34.0f;
+            ImVec2 cc{imageMin.x + avail.x - cr - 14, imageMin.y + cr + 14};
+            dl->AddCircleFilled(cc, cr + 3, IM_COL32(0,0,0,110));
+            dl->AddCircle      (cc, cr + 3, IM_COL32(255,255,255,55));
+
+            struct CardDir { float e, n; const char* lbl; ImU32 col; };
+            CardDir dirs[] = {
+                { 0, 1, "N", IM_COL32(255, 85, 85, 255)},
+                { 1, 0, "E", IM_COL32(190,190,190,255)},
+                { 0,-1, "S", IM_COL32(190,190,190,255)},
+                {-1, 0, "W", IM_COL32(190,190,190,255)},
+            };
+            for (auto& d2 : dirs) {
+                auto [sx, sy] = cam.worldToScreen(d2.e, d2.n);
+                dl->AddText({cc.x + sx*(cr-5) - 4, cc.y + sy*(cr-5) - 7}, d2.col, d2.lbl);
+                if (d2.lbl[0] == 'N')
+                    dl->AddLine(cc,
+                        {cc.x + sx*(cr-10), cc.y + sy*(cr-10)},
+                        IM_COL32(255, 85, 85, 220), 2.0f);
+            }
+
+            // Wave direction indicator (below compass)
+            {
+                float wdRad = glm::radians(waveHeadDeg);
+                auto [sx2, sy2] = cam.worldToScreen(std::sin(wdRad), std::cos(wdRad));
+                ImVec2 wcc{imageMin.x + avail.x - cr - 14, imageMin.y + cr*3 + 28};
+                float wr2 = 20.0f;
+                dl->AddCircleFilled(wcc, wr2, IM_COL32(0, 0, 0, 180));
+                dl->AddCircle      (wcc, wr2, IM_COL32(255,255,255,120), 0, 1.5f);
+                // Tail → head arrow in bright yellow-white
+                ImVec2 tip {wcc.x + sx2*(wr2-4), wcc.y + sy2*(wr2-4)};
+                ImVec2 tail{wcc.x - sx2*(wr2-8), wcc.y - sy2*(wr2-8)};
+                dl->AddLine(tail, tip, IM_COL32(255,230,80,255), 2.5f);
+                dl->AddCircleFilled(tip, 4.0f, IM_COL32(255,230,80,255));
+                // Label with shadow for legibility
+                ImVec2 lpos{wcc.x - 10, wcc.y + wr2 + 3};
+                dl->AddText({lpos.x+1, lpos.y+1}, IM_COL32(0,0,0,200),   "waves");
+                dl->AddText(lpos,                  IM_COL32(255,230,80,255), "waves");
+            }
         }
         ImGui::End();
 
         // ── Trajectory view ─────────────────────────────────────────────────
-        ImGui::SetNextWindowPos({panelX, topH}, ImGuiCond_Always);
+        ImGui::SetNextWindowPos ({panelX, topH},               ImGuiCond_Always);
         ImGui::SetNextWindowSize({panelW, (float)winH - topH}, ImGuiCond_Always);
         ImGui::Begin("Trajectory", nullptr,
             ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
+        // Time clock
+        {
+            double t = world->sim_time;
+            int mins  = (int)(t / 60.0);
+            double s  = std::fmod(t, 60.0);
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x - 90);
+            ImGui::Text("T  %02d:%04.1f", mins, s);
+        }
+
+        // Match ASV colours to the 3D view
+        static const ImVec4 kCol0{1.00f, 0.44f, 0.26f, 1.0f}; // orange  — ASV 0
+        static const ImVec4 kCol1{0.26f, 0.70f, 1.00f, 1.0f}; // blue    — ASV 1
+
         if (ImPlot::BeginPlot("##traj", ImGui::GetContentRegionAvail())) {
-            ImPlot::SetupAxes("East (m)", "North (m)",
-                              ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+            // Legend: read-only labels, no click-to-hide
+            ImPlot::SetupLegend(ImPlotLocation_NorthWest, ImPlotLegendFlags_NoButtons);
+
+            // Keep both ASVs visible: square view centred on their centroid
+            float cx  = ((float)s0.x + (float)s1.x) * 0.5f;
+            float cy  = ((float)s0.y + (float)s1.y) * 0.5f;
+            float dx  = (float)s1.x - (float)s0.x;
+            float dy  = (float)s1.y - (float)s0.y;
+            float sep = std::sqrt(dx*dx + dy*dy);
+            float rng = std::max(sep * 0.7f + 40.0f, 60.0f);
+            ImPlot::SetupAxes("East (m)", "North (m)");
+            ImPlot::SetupAxesLimits(cx-rng, cx+rng, cy-rng, cy+rng, ImGuiCond_Always);
+
             auto x0 = trajX(0); auto y0 = trajY(0);
             auto x1 = trajX(1); auto y1 = trajY(1);
-            if (!x0.empty()) ImPlot::PlotLine("ASV0", x0.data(), y0.data(), (int)x0.size());
-            if (!x1.empty()) ImPlot::PlotLine("ASV1", x1.data(), y1.data(), (int)x1.size());
-            // Current positions as scatter with explicit marker spec
+            if (!x0.empty()) ImPlot::PlotLine("ASV 0", x0.data(), y0.data(), (int)x0.size(),
+                ImPlotSpec(ImPlotProp_LineColor, kCol0, ImPlotProp_LineWeight, 1.5f));
+            if (!x1.empty()) ImPlot::PlotLine("ASV 1", x1.data(), y1.data(), (int)x1.size(),
+                ImPlotSpec(ImPlotProp_LineColor, kCol1, ImPlotProp_LineWeight, 1.5f));
+
             float cx0[1]={(float)s0.x}, cy0[1]={(float)s0.y};
             float cx1[1]={(float)s1.x}, cy1[1]={(float)s1.y};
-            ImPlotSpec markerSpec(ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 8.0f);
-            ImPlot::PlotScatter("##p0", cx0, cy0, 1, markerSpec);
-            ImPlot::PlotScatter("##p1", cx1, cy1, 1, markerSpec);
+            ImPlot::PlotScatter("##p0", cx0, cy0, 1,
+                ImPlotSpec(ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 8.0f,
+                           ImPlotProp_MarkerFillColor, kCol0, ImPlotProp_MarkerLineColor, kCol0));
+            ImPlot::PlotScatter("##p1", cx1, cy1, 1,
+                ImPlotSpec(ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 8.0f,
+                           ImPlotProp_MarkerFillColor, kCol1, ImPlotProp_MarkerLineColor, kCol1));
             ImPlot::EndPlot();
         }
         ImGui::End();

@@ -46,3 +46,4 @@ c_legacy/to_delete_later
 # --------------
 c_legacy/wrapper/cython/*.so
 c_legacy/wrapper/cython/source/*.c
+vis_local/asvlite_local
