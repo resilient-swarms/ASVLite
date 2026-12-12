@@ -310,19 +310,25 @@ public:
         glBindVertexArray(waveVao_);
         glDrawElements(GL_TRIANGLES, (GLsizei)indices_.size(), GL_UNSIGNED_INT, nullptr);
 
-        // ASV hulls
+        // ASV hulls — up to 4 ASVs: orange, blue, green, yellow
+        static const glm::vec3 kHullCols[] = {
+            {1.0f,0.44f,0.26f}, {0.26f,0.70f,1.0f},
+            {0.35f,0.85f,0.40f}, {0.95f,0.80f,0.20f}
+        };
         glUseProgram(hullProg_);
         glUniformMatrix4fv(glGetUniformLocation(hullProg_,"uMVP"), 1,GL_FALSE,glm::value_ptr(mvp));
-        for (int i = 0; i < kNAsv; ++i) {
+        for (int i = 0; i < world.nAsvs(); ++i) {
             auto st = world.state(i);
-            glm::vec3 col = (i==0) ? glm::vec3(1.0f,0.44f,0.26f) : glm::vec3(0.26f,0.70f,1.0f);
-            glUniform3fv(glGetUniformLocation(hullProg_,"uColor"), 1, glm::value_ptr(col));
+            glm::vec3 hullCol = kHullCols[i % 4] * 0.65f;  // darker shade for hull disc
             float physR = (float)st.B_wl / 2.0f;
             float visR  = std::max(physR, 5.0f);  // visible minimum 5 m radius
             float cz    = (float)st.z * zExag;
+            glUniform3fv(glGetUniformLocation(hullProg_,"uColor"), 1, glm::value_ptr(hullCol));
             drawHullDisc((float)st.x,(float)st.y, cz,
                          (float)st.yaw_N, visR, (float)(st.D-st.T)*zExag);
-            // Vertical mast — easy to spot from any camera angle
+            // Vertical mast — bright white to stand out from both ocean and hull
+            glm::vec3 mastCol{1.0f, 1.0f, 1.0f};
+            glUniform3fv(glGetUniformLocation(hullProg_,"uColor"), 1, glm::value_ptr(mastCol));
             float mastPts[] = {
                 (float)st.x, (float)st.y, cz,
                 (float)st.x, (float)st.y, cz + 8.0f * zExag
@@ -332,7 +338,7 @@ public:
             glBufferData(GL_ARRAY_BUFFER, sizeof(mastPts), mastPts, GL_STREAM_DRAW);
             glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,12,nullptr);
             glEnableVertexAttribArray(0);
-            glLineWidth(2.0f);
+            glLineWidth(2.5f);
             glDrawArrays(GL_LINES, 0, 2);
         }
 

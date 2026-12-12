@@ -118,17 +118,28 @@ int main(int argc, char** argv) {
     float waveHs      = 2.0f;
     float waveHeadDeg = 0.0f;   // CW from North, direction waves travel
     int   waveSeed    = 42;
-    int   waveN       = 15;     // number of component waves (7 / 15 / 31)
+    int   waveN       = 15;     // number of component waves (9 / 15 / 31)
     float prevHs      = waveHs;
     float prevHeadDeg = waveHeadDeg;
     int   prevSeed    = waveSeed;
     int   prevN       = waveN;
 
-    if (cli_hs    >= 0.f)    { waveHs    = cli_hs;   prevHs    = waveHs;  }
-    if (cli_speed  > 0)      { /* applied after cam init */ }
+    // Initial conditions — applied on Restart; numAsvs change auto-rebuilds
+    int   numAsvs     = 2;
+    int   prevNumAsvs = numAsvs;
+    float asvInitPos[4][2] = {{0.0f,0.0f},{20.0f,0.0f},{40.0f,0.0f},{60.0f,0.0f}};
 
-    auto world = makeWorld(waveN, (double)waveHs,
-                           (double)glm::radians(waveHeadDeg), waveSeed);
+    if (cli_hs >= 0.f) { waveHs = cli_hs; prevHs = waveHs; }
+
+    // Build helper — always uses current params
+    auto buildWorld = [&]() {
+        std::vector<std::array<double,2>> pos(numAsvs);
+        for (int i = 0; i < numAsvs; ++i) pos[i] = {asvInitPos[i][0], asvInitPos[i][1]};
+        float hw = std::fmod(waveHeadDeg, 360.0f);
+        return makeWorld(waveN, (double)waveHs, (double)glm::radians(hw), waveSeed, numAsvs, pos);
+    };
+
+    auto world = buildWorld();
     WaveRenderer wr;
     wr.init();
 
@@ -145,17 +156,28 @@ int main(int argc, char** argv) {
     glm::vec3 panOffset{0.0f, 0.0f, 0.0f};  // world-space offset from follow target
     int       lastFollow = followAsv;
 
+    // Per-ASV trajectory extractors
     auto trajX = [&](int idx) -> std::vector<float> {
-        const auto& t = (idx==0) ? world->traj0 : world->traj1;
+        if (idx >= world->nAsvs()) return {};
+        const auto& t = world->trajs[idx];
         std::vector<float> v; v.reserve(t.size());
         for (auto& p : t) v.push_back(p[0]);
         return v;
     };
     auto trajY = [&](int idx) -> std::vector<float> {
-        const auto& t = (idx==0) ? world->traj0 : world->traj1;
+        if (idx >= world->nAsvs()) return {};
+        const auto& t = world->trajs[idx];
         std::vector<float> v; v.reserve(t.size());
         for (auto& p : t) v.push_back(p[1]);
         return v;
+    };
+
+    // ASV display colours — orange, blue, green, yellow
+    static const ImVec4 kAsvCols[] = {
+        {1.00f, 0.44f, 0.26f, 1.0f},
+        {0.26f, 0.70f, 1.00f, 1.0f},
+        {0.35f, 0.85f, 0.40f, 1.0f},
+        {0.95f, 0.80f, 0.20f, 1.0f},
     };
 
     int frame = 0;
@@ -163,26 +185,28 @@ int main(int argc, char** argv) {
         if (maxFrames > 0 && frame >= maxFrames) break;
         glfwPollEvents();
 
-        // Rebuild world if any sea-state parameter changed
-        if (waveHs != prevHs || waveHeadDeg != prevHeadDeg ||
-            waveSeed != prevSeed || waveN != prevN) {
+        // Rebuild world if sea-state or ASV count changed
+        bool seaChanged = (waveHs != prevHs || waveHeadDeg != prevHeadDeg ||
+                           waveSeed != prevSeed || waveN != prevN);
+        bool countChanged = (numAsvs != prevNumAsvs);
+        if (seaChanged || countChanged) {
             prevHs = waveHs; prevHeadDeg = waveHeadDeg;
             prevSeed = waveSeed; prevN = waveN;
-            float headWrap = std::fmod(waveHeadDeg, 360.0f);
-            world = makeWorld(waveN, (double)waveHs,
-                              (double)glm::radians(headWrap), waveSeed);
+            prevNumAsvs = numAsvs;
+            world = buildWorld();
             panOffset = glm::vec3(0, 0, 0);
+            followAsv = std::min(followAsv, numAsvs - 1);
         }
 
         world->step((double)speedSteps);
 
         // camTarget = followed ASV position + accumulated pan offset
-        auto st = world->state(followAsv);
+        auto stFollow = world->state(followAsv);
         if (followAsv != lastFollow) {
             panOffset  = glm::vec3(0.0f, 0.0f, 0.0f);
             lastFollow = followAsv;
         }
-        camTarget = glm::vec3((float)st.x, (float)st.y, 0.0f) + panOffset;
+        camTarget = glm::vec3((float)stFollow.x, (float)stFollow.y, 0.0f) + panOffset;
 
         glm::vec3 camEye = cam.eye(camTarget);
 
@@ -203,15 +227,28 @@ int main(int argc, char** argv) {
             world->paused = !world->paused;
         ImGui::SameLine();
         if (ImGui::Button("Restart", {122,0})) {
-            float hw = std::fmod(waveHeadDeg, 360.0f);
-            world = makeWorld(waveN, (double)waveHs,
-                              (double)glm::radians(hw), waveSeed);
+            prevHs = waveHs; prevHeadDeg = waveHeadDeg;
+            prevSeed = waveSeed; prevN = waveN;
+            prevNumAsvs = numAsvs;
+            world = buildWorld();
             panOffset = glm::vec3(0, 0, 0);
+            followAsv = std::min(followAsv, numAsvs - 1);
         }
         ImGui::Spacing();
         ImGui::Text("Time: %.1f s", world->sim_time);
         ImGui::SliderInt("Speed (steps/fr)", &speedSteps, 1, 200);
         ImGui::SliderFloat("Z exaggeration",  &zExag, 1.0f, 10.0f);
+
+        ImGui::SeparatorText("Initial Conditions");
+        static const char* kAsvTypes[] = {"Smarty"};
+        static int asvTypeIdx = 0;
+        ImGui::Combo("ASV type", &asvTypeIdx, kAsvTypes, 1);
+        ImGui::SliderInt("Num ASVs", &numAsvs, 1, 4);
+        for (int i = 0; i < numAsvs; ++i) {
+            char lbl[24]; snprintf(lbl, sizeof lbl, "ASV %d pos (m)", i);
+            ImGui::DragFloat2(lbl, asvInitPos[i], 1.0f, -1000.0f, 1000.0f, "%.0f");
+        }
+        ImGui::TextDisabled("(positions apply on Restart)");
 
         ImGui::SeparatorText("Sea State");
         ImGui::SliderFloat("Hs (m)",         &waveHs,      0.1f, 8.0f,   "%.1f");
@@ -243,19 +280,21 @@ int main(int argc, char** argv) {
         ImGui::TextDisabled("Scroll: zoom");
 
         ImGui::SeparatorText("Follow");
-        ImGui::RadioButton("ASV 0##f", &followAsv, 0); ImGui::SameLine();
-        ImGui::RadioButton("ASV 1##f", &followAsv, 1);
+        for (int i = 0; i < world->nAsvs(); ++i) {
+            if (i > 0) ImGui::SameLine();
+            char lbl[20]; snprintf(lbl, sizeof lbl, "ASV %d##f", i);
+            ImGui::RadioButton(lbl, &followAsv, i);
+        }
 
-        auto s0 = world->state(0);
-        auto s1 = world->state(1);
-
-        ImGui::SeparatorText("ASV 0");
-        ImGui::Text("pos  (%.2f, %.2f, %.3f) m", s0.x, s0.y, s0.z);
-        ImGui::Text("yaw_N %.1f deg", s0.yaw_N * 180.0 / M_PI);
-
-        ImGui::SeparatorText("ASV 1");
-        ImGui::Text("pos  (%.2f, %.2f, %.3f) m", s1.x, s1.y, s1.z);
-        ImGui::Text("yaw_N %.1f deg", s1.yaw_N * 180.0 / M_PI);
+        for (int i = 0; i < world->nAsvs(); ++i) {
+            char hdr[16]; snprintf(hdr, sizeof hdr, "ASV %d", i);
+            ImGui::SeparatorText(hdr);
+            auto st = world->state(i);
+            ImGui::PushStyleColor(ImGuiCol_Text, kAsvCols[i % 4]);
+            ImGui::Text("pos  (%.2f, %.2f, %.3f) m", st.x, st.y, st.z);
+            ImGui::Text("yaw_N %.1f deg", st.yaw_N * 180.0 / M_PI);
+            ImGui::PopStyleColor();
+        }
 
         ImGui::End();
 
@@ -361,39 +400,41 @@ int main(int argc, char** argv) {
             ImGui::Text("T  %02d:%04.1f", mins, s);
         }
 
-        // Match ASV colours to the 3D view
-        static const ImVec4 kCol0{1.00f, 0.44f, 0.26f, 1.0f}; // orange  — ASV 0
-        static const ImVec4 kCol1{0.26f, 0.70f, 1.00f, 1.0f}; // blue    — ASV 1
-
         if (ImPlot::BeginPlot("##traj", ImGui::GetContentRegionAvail())) {
-            // Legend: read-only labels, no click-to-hide
             ImPlot::SetupLegend(ImPlotLocation_NorthWest, ImPlotLegendFlags_NoButtons);
 
-            // Keep both ASVs visible: square view centred on their centroid
-            float cx  = ((float)s0.x + (float)s1.x) * 0.5f;
-            float cy  = ((float)s0.y + (float)s1.y) * 0.5f;
-            float dx  = (float)s1.x - (float)s0.x;
-            float dy  = (float)s1.y - (float)s0.y;
-            float sep = std::sqrt(dx*dx + dy*dy);
-            float rng = std::max(sep * 0.7f + 40.0f, 60.0f);
+            // Centroid of all ASVs + range to encompass all of them
+            float sumX = 0, sumY = 0;
+            for (int i = 0; i < world->nAsvs(); ++i) {
+                auto st = world->state(i);
+                sumX += (float)st.x; sumY += (float)st.y;
+            }
+            float cx = sumX / world->nAsvs();
+            float cy = sumY / world->nAsvs();
+            float maxDist = 0;
+            for (int i = 0; i < world->nAsvs(); ++i) {
+                auto st = world->state(i);
+                float d = std::sqrt(((float)st.x-cx)*((float)st.x-cx) +
+                                    ((float)st.y-cy)*((float)st.y-cy));
+                maxDist = std::max(maxDist, d);
+            }
+            float rng = std::max(maxDist * 1.4f + 40.0f, 60.0f);
             ImPlot::SetupAxes("East (m)", "North (m)");
             ImPlot::SetupAxesLimits(cx-rng, cx+rng, cy-rng, cy+rng, ImGuiCond_Always);
 
-            auto x0 = trajX(0); auto y0 = trajY(0);
-            auto x1 = trajX(1); auto y1 = trajY(1);
-            if (!x0.empty()) ImPlot::PlotLine("ASV 0", x0.data(), y0.data(), (int)x0.size(),
-                ImPlotSpec(ImPlotProp_LineColor, kCol0, ImPlotProp_LineWeight, 1.5f));
-            if (!x1.empty()) ImPlot::PlotLine("ASV 1", x1.data(), y1.data(), (int)x1.size(),
-                ImPlotSpec(ImPlotProp_LineColor, kCol1, ImPlotProp_LineWeight, 1.5f));
-
-            float cx0[1]={(float)s0.x}, cy0[1]={(float)s0.y};
-            float cx1[1]={(float)s1.x}, cy1[1]={(float)s1.y};
-            ImPlot::PlotScatter("##p0", cx0, cy0, 1,
-                ImPlotSpec(ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 8.0f,
-                           ImPlotProp_MarkerFillColor, kCol0, ImPlotProp_MarkerLineColor, kCol0));
-            ImPlot::PlotScatter("##p1", cx1, cy1, 1,
-                ImPlotSpec(ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 8.0f,
-                           ImPlotProp_MarkerFillColor, kCol1, ImPlotProp_MarkerLineColor, kCol1));
+            for (int i = 0; i < world->nAsvs(); ++i) {
+                ImVec4 col = kAsvCols[i % 4];
+                char lbl[16]; snprintf(lbl, sizeof lbl, "ASV %d", i);
+                auto xi = trajX(i); auto yi = trajY(i);
+                if (!xi.empty()) ImPlot::PlotLine(lbl, xi.data(), yi.data(), (int)xi.size(),
+                    ImPlotSpec(ImPlotProp_LineColor, col, ImPlotProp_LineWeight, 1.5f));
+                auto st = world->state(i);
+                float px[1] = {(float)st.x}, py[1] = {(float)st.y};
+                char slbl[16]; snprintf(slbl, sizeof slbl, "##p%d", i);
+                ImPlot::PlotScatter(slbl, px, py, 1,
+                    ImPlotSpec(ImPlotProp_Marker, ImPlotMarker_Circle, ImPlotProp_MarkerSize, 8.0f,
+                               ImPlotProp_MarkerFillColor, col, ImPlotProp_MarkerLineColor, col));
+            }
             ImPlot::EndPlot();
         }
         ImGui::End();
