@@ -111,15 +111,15 @@ count_mesh_cells_along_edge = 20 # Number of mesh cells along one edge of the se
 
 
 
-`vis_local/` is a real-time 3D visualizer for two ASVs on a physically simulated irregular sea surface. It uses Dear ImGui + ImPlot for the UI and OpenGL 3.3 for rendering, and runs on Linux (or Windows via WSLg).
+`vis_local/` is a real-time 3D visualizer for 1–4 ASVs on a physically simulated irregular sea surface. It uses Dear ImGui + ImPlot for the UI and OpenGL 3.3 for rendering, and runs on Linux (or Windows via WSLg).
 
 ### Features
 
 - **Physical sea surface** — Bretschneider wave spectrum rendered on a camera-aligned mesh that fills the viewport at all camera angles. Adjustable significant wave height (Hs), mean wave direction, random seed, and number of component waves (9 / 15 / 31).
-- **Two ASVs** — rendered as coloured discs with vertical masts (orange = ASV 0, blue = ASV 1); both float freely under wave forces with no thrust applied.
+- **Configurable ASV fleet** — 1–4 ASVs selectable via the GUI, each with an adjustable initial (x, y) position. Each ASV floats freely under wave forces with no thrust applied. Currently supports the Smarty platform hull (diameter 0.32 m, height 0.21 m, draught 0.11 m). ASVs are colour-coded orange → blue → green → yellow; hull discs and white masts are rendered distinctly so vehicles are easy to spot at any camera angle.
 - **Rendering controls** — live sliders for mesh density (32–256, triggers GPU rebuild), procedural ripple detail, sun glint sharpness, and whitecap amount. Whitecaps scale automatically with Hs so they remain realistic across all sea states.
 - **Orbit camera** — left-drag to orbit, right-drag to pan, scroll to zoom (5–400 m); compass rose and wave-direction indicator in the corner. The wave mesh depth scales automatically with camera distance so the ocean always fills the viewport at any elevation angle.
-- **Trajectory panel** — 2D top-down plot of both ASV paths with matching colours, auto-zoomed to keep both visible, and a live simulation clock (`T MM:SS.s`).
+- **Trajectory panel** — 2D top-down plot of all active ASV paths with matching colours, auto-zoomed to keep all vehicles visible, and a live simulation clock (`T MM:SS.s`).
 - **Simulation controls** — Pause/Restart, speed multiplier (1–200×), and z-exaggeration slider.
 
 ### Dependencies
@@ -158,9 +158,19 @@ DISPLAY=:0 ./asvlite_local --frames 600 --screenshot out.ppm \
 
 Flags: `--hs <m>` significant wave height · `--el <deg>` camera elevation · `--az <deg>` camera azimuth · `--dist <m>` camera distance · `--speed <N>` simulation speed multiplier.
 
-### ASV count and start positions
+### Configuring ASVs
 
-The visualizer currently runs two ASVs with fixed start positions (ASV 0 at the origin, ASV 1 at 20 m East). These are set in `world.h`. The sea-state parameters (Hs, wave direction, seed, component count) are adjusted live through the GUI sliders. The TOML configuration file described in [Running the simulator](#running-the-simulator) is for the legacy C command-line simulator only and is not used by this visualizer.
+The **Initial Conditions** panel in the GUI controls:
+
+| Control | Description |
+|---|---|
+| ASV type | Hull preset — currently "Smarty" (diameter 0.32 m, height 0.21 m, draught 0.11 m) |
+| Num ASVs | Number of vehicles, 1–4; changing this auto-restarts the simulation |
+| ASV N pos (m) | Initial (x, y) position for each ASV in world coordinates; drag or click to type |
+
+Position changes take effect when you press **Restart**. Sea-state parameters (Hs, wave direction, seed, component count) auto-restart the simulation immediately when changed.
+
+The TOML configuration file described in [Running the simulator](#running-the-simulator) is for the legacy C command-line simulator only and is not used by this visualizer.
 
 ## Using ASVLite as a software library
 
